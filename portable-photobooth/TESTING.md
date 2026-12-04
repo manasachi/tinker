@@ -583,6 +583,32 @@ not unplug/replug behavior or HDMI-disconnected startup. All 87 tests passed
 on the Pi, including the actual guest button callback flow with mocked printer
 responses. No camera was detected; those GUI tests used synthetic captures.
 
+### IMX708 stream-enable and kernel comparison
+
+On 6.18.50, a capture trace showed 27 writes of `01 00 01` (stream enable)
+to address `0x1a` on `i2c-10`. Each transfer completed with `n=1 ret=1`.
+Unicam interrupts stayed at zero and no JPEG was created. The I2C adapter
+reported successful transfers; this does not prove the sensor sent CSI-2 data.
+
+On November 21, 2026, the same Pi 3B+, camera, ribbon, and userspace booted
+the 6.12.75 kernel and its matching device-tree files once (`tryboot=1`).
+The sensor enumerated all three modes. A 2304 x 1296 capture before desktop
+startup timed out (exit 124): Unicam interrupts went from 0 to 0 and no JPEG
+was created. **After** the attempt, Unicam reported detected resolution `0x0`
+and write pointer `df800000`; that single sample cannot establish pointer
+movement during the attempt. The original 6.18.50 boot was restored, the
+test installation was removed, and the booth service was active. The saved
+trial report is `/var/lib/k612-camera-test/result.txt` on the Pi.
+
+The failure is not unique to 6.18.50. To isolate the camera module, use a
+second setup that captures a fresh, decodable image with a Camera Module 3
+Wide. Keep its ribbon, host, OS and supply fixed. Shut down and disconnect
+power before each swap. Substitute only the suspect module, then restore
+the control module and verify another fresh image. Failure only with the
+suspect module implicates that module (including its socket). If both
+capture, keep the original module and investigate the original ribbon/host
+path. If the control stops capturing too, the swap is inconclusive.
+
 ## Test record
 
 Copy this entry for each test run:

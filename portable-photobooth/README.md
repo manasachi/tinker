@@ -803,11 +803,17 @@ replacement cable, an independent OS on a spare SD card or an electrical
 open/short test of the fully disconnected ribbon can provide more evidence.
 Passing continuity alone does not establish high-speed cable integrity.
 Explicit direct-stream tests of all three sensor modes, with default timing
-and fixed exposure, also transferred zero image bytes. A newer kernel
-(6.18.60 versus installed 6.18.50) is available as a further software-side
-comparison; it has only been simulated, not installed. Firmware is already
-at its repository candidate version. A kernel test requires separate
-approval and a boot/network recovery plan; it is not a confirmed fix.
+and fixed exposure, also transferred zero image bytes. On 6.18.50, the I2C
+trace confirmed the stream-enable writes completed. A one-time boot of
+6.12.75 also detected the camera but produced zero Unicam interrupts and no
+JPEG. The Pi is back on 6.18.50; the older kernel is not a fix.
+
+**Next test:** borrow a Pi that demonstrably captures with a Camera Module 3
+Wide. Keep its working ribbon, SD card, and power supply in place; swap only
+the module, with power disconnected. Judge success by opening a newly
+captured photo, not by camera detection. See the [test record](./TESTING.md#imx708-stream-enable-and-kernel-comparison)
+for the evidence and how to interpret the swap.
+
 The tests restore home Wi-Fi solely for management and retain the saved direct
 profile. At an event, power on the printer in Direct Connection mode before
 the Pi; no home/venue router is needed.

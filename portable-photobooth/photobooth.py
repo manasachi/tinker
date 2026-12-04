@@ -12,6 +12,7 @@ from pathlib import Path
 import time
 import struct
 import subprocess
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Optional, Protocol
@@ -288,10 +289,210 @@ class PiCamera:
             self.camera = None
 
 
+def find_usb_camera_device(
+    sysfs_root: Path = Path("/sys/class/video4linux"),
+) -> Optional[str]:
+    """Return the first UVC USB video capture device path (e.g. /dev/video0)."""
+    if not sysfs_root.is_dir():
+        return None
+
+    def sort_key(entry: Path) -> tuple[int, str]:
+        suffix = entry.name.removeprefix("video")
+        return (int(suffix), entry.name) if suffix.isdigit() else (9999, entry.name)
+
+    for entry in sorted(sysfs_root.glob("video*"), key=sort_key):
+        try:
+            driver = (entry / "device" / "driver").resolve().name
+            index = (entry / "index").read_text().strip()
+        except OSError:
+            continue
+        if driver == "uvcvideo" and index == "0":
+            return f"/dev/{entry.name}"
+    return None
+
+
+class USBCamera:
+    """Stream MJPEG frames from a USB UVC camera via a single ffmpeg process."""
+
+    def __init__(
+        self,
+        preview_size: tuple[int, int] = (640, 360),
+        device: Optional[str] = None,
+        resolution: tuple[int, int] = (1920, 1080),
+        frame_timeout: float = 5.0,
+    ) -> None:
+        self.preview_size = preview_size
+        self.device = device
+        self.resolution = resolution
+        self.frame_timeout = frame_timeout
+        self._process: Optional[subprocess.Popen] = None
+        self._reader: Optional[threading.Thread] = None
+        self._condition = threading.Condition()
+        self._latest_frame: Optional[bytes] = None
+        self._frame_seq = 0
+        self._error: Optional[str] = None
+        self._stopping = False
+
+    def prepare(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            return
+        self.close()
+        device = self.device or find_usb_camera_device()
+        if not device:
+            raise RuntimeError(
+                "No USB camera detected. Connect a UVC USB webcam and try again."
+            )
+        width, height = self.resolution
+        cmd = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "v4l2", "-input_format", "mjpeg",
+            "-video_size", f"{width}x{height}",
+            "-i", device,
+            "-c:v", "copy", "-f", "mjpeg", "pipe:1",
+        ]
+        try:
+            process = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+        except FileNotFoundError as error:
+            raise RuntimeError("Install ffmpeg to use a USB camera.") from error
+        self._stopping = False
+        self._latest_frame = None
+        self._frame_seq = 0
+        self._error = None
+        self._process = process
+        self._reader = threading.Thread(
+            target=self._read_frames, args=(process,), daemon=True,
+        )
+        self._reader.start()
+        try:
+            self._wait_for_frame(after_seq=0)
+        except Exception:
+            self.close()
+            raise
+
+    def _read_frames(self, process: subprocess.Popen) -> None:
+        buffer = bytearray()
+        stdout = process.stdout
+        try:
+            while stdout is not None and not self._stopping:
+                chunk = stdout.read(65536)
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+                while True:
+                    soi = buffer.find(b"\xff\xd8")
+                    if soi < 0:
+                        buffer.clear()
+                        break
+                    eoi = buffer.find(b"\xff\xd9", soi + 2)
+                    if eoi < 0:
+                        if soi > 0:
+                            del buffer[:soi]
+                        break
+                    frame = bytes(buffer[soi:eoi + 2])
+                    del buffer[:eoi + 2]
+                    with self._condition:
+                        self._latest_frame = frame
+                        self._frame_seq += 1
+                        self._condition.notify_all()
+        except OSError as error:
+            with self._condition:
+                if not self._stopping:
+                    self._error = str(error)
+                    self._condition.notify_all()
+        finally:
+            stderr = ""
+            if process.stderr is not None:
+                try:
+                    stderr = process.stderr.read().decode(errors="replace").strip()
+                except OSError:
+                    pass
+            with self._condition:
+                if not self._stopping and self._error is None:
+                    self._error = stderr or "USB camera stream ended unexpectedly."
+                self._condition.notify_all()
+
+    def _wait_for_frame(self, after_seq: int = 0) -> bytes:
+        deadline = time.monotonic() + self.frame_timeout
+        with self._condition:
+            while True:
+                if self._latest_frame is not None and self._frame_seq > after_seq:
+                    return self._latest_frame
+                if self._error is not None:
+                    raise RuntimeError(f"USB camera error: {self._error}")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Timed out waiting for a frame from the USB camera.")
+                self._condition.wait(timeout=remaining)
+
+    def preview_image(self):
+        from PIL import Image
+
+        self.prepare()
+        frame = self._wait_for_frame(after_seq=0)
+        image = Image.open(io.BytesIO(frame))
+        image.load()
+        image = image.convert("RGB")
+        image.thumbnail(self.preview_size)
+        return image
+
+    def capture_file(self, path: str) -> None:
+        from PIL import Image
+
+        self.prepare()
+        with self._condition:
+            current_seq = self._frame_seq
+        frame = self._wait_for_frame(after_seq=current_seq)
+        with Image.open(io.BytesIO(frame)) as image:
+            image.load()
+        Path(path).write_bytes(frame)
+
+    def close(self) -> None:
+        self._stopping = True
+        process = self._process
+        self._process = None
+        if process is not None:
+            try:
+                process.terminate()
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+            except OSError:
+                pass
+        reader = self._reader
+        self._reader = None
+        if reader is not None and reader.is_alive():
+            reader.join(timeout=2)
+        with self._condition:
+            self._latest_frame = None
+            self._frame_seq = 0
+            self._error = None
+            self._condition.notify_all()
+
+
+def create_camera(
+    camera_mode: str = "auto",
+    preview_size: tuple[int, int] = (640, 360),
+    usb_device: Optional[str] = None,
+):
+    if camera_mode == "csi":
+        return PiCamera(preview_size)
+    if camera_mode == "usb":
+        return USBCamera(preview_size, device=usb_device)
+    if camera_mode == "auto":
+        if usb_device or find_usb_camera_device():
+            return USBCamera(preview_size, device=usb_device)
+        return PiCamera(preview_size)
+    raise ValueError(f"Unsupported camera mode: {camera_mode}")
+
+
 class PhotoBooth:
     def __init__(
         self, root: tk.Tk, output: Path, fullscreen: bool, compact: bool = False,
         portrait: bool = False, shutter_sound: bool = False, strip_text: str = "",
+        camera_mode: str = "auto", usb_device: Optional[str] = None,
     ) -> None:
         self.root = root
         self.output = output
@@ -303,7 +504,10 @@ class PhotoBooth:
             compact or self.portrait
             or root.winfo_screenwidth() < 640 or root.winfo_screenheight() < 400
         )
-        self.camera = PiCamera((480, 270) if self.compact else (640, 360))
+        self.camera = create_camera(
+            camera_mode, (480, 270) if self.compact else (640, 360),
+            usb_device=usb_device,
+        )
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.print_worker = ThreadPoolExecutor(max_workers=1)
         self.print_started = False
@@ -920,6 +1124,14 @@ def main() -> None:
         "--strip-text", default="",
         help="Initial optional message for the bottom of each strip; editable on the LCD.",
     )
+    parser.add_argument(
+        "--camera", choices=("auto", "usb", "csi"), default="auto",
+        help="Camera backend: auto prefers a connected USB UVC camera, otherwise Picamera2.",
+    )
+    parser.add_argument(
+        "--usb-device", default=None,
+        help="V4L2 device path for a USB camera (for example /dev/video0).",
+    )
     args = parser.parse_args()
     if args.select_button_print and not args.select_button:
         parser.error("--select-button-print requires --select-button")
@@ -946,6 +1158,8 @@ def main() -> None:
         args.portrait or (geometry is not None and geometry[0] < geometry[1]),
         args.shutter_sound,
         args.strip_text,
+        camera_mode=args.camera,
+        usb_device=args.usb_device,
     )
     if geometry is not None:
         place_on_lcd(root, geometry)

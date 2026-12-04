@@ -13,12 +13,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import sys
 import subprocess
+import threading
 import wave
 
 from PIL import Image, ImageChops
 
 from photobooth import (
-    PhotoBooth, PiCamera, Session, lcd_geometry, place_on_lcd, show_error,
+    PhotoBooth, PiCamera, Session, USBCamera, create_camera,
+    find_usb_camera_device, lcd_geometry, place_on_lcd, show_error,
     shutter_wav, play_shutter_sound, render_strip_footer, submit_layout, main,
 )
 
@@ -822,6 +824,98 @@ class PiCameraTests(unittest.TestCase):
             self.assertIs(camera.camera, hardware)
             hardware.set_controls.assert_not_called()
             camera.close()
+
+
+class USBCameraTests(unittest.TestCase):
+    @staticmethod
+    def jpeg_bytes(color: str, size: tuple[int, int] = (1920, 1080)) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", size, color).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    def test_find_usb_camera_device_selects_uvc_capture_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            uvc_drv = root / "drivers" / "uvcvideo"
+            isp_drv = root / "drivers" / "bcm2835-isp"
+            uvc_drv.mkdir(parents=True)
+            isp_drv.mkdir(parents=True)
+
+            # Non-USB video node
+            (root / "video13" / "device").mkdir(parents=True)
+            (root / "video13" / "index").write_text("0\n")
+            (root / "video13" / "device" / "driver").symlink_to(isp_drv)
+
+            # UVC metadata node (index 1) should be skipped
+            (root / "video1" / "device").mkdir(parents=True)
+            (root / "video1" / "index").write_text("1\n")
+            (root / "video1" / "device" / "driver").symlink_to(uvc_drv)
+
+            # UVC video capture node (index 0)
+            (root / "video2" / "device").mkdir(parents=True)
+            (root / "video2" / "index").write_text("0\n")
+            (root / "video2" / "device" / "driver").symlink_to(uvc_drv)
+
+            self.assertEqual(find_usb_camera_device(root), "/dev/video2")
+
+    def test_create_camera_auto_prefers_usb_when_present(self):
+        with patch("photobooth.find_usb_camera_device", return_value="/dev/video0"):
+            cam = create_camera("auto", (480, 270))
+            self.assertIsInstance(cam, USBCamera)
+            self.assertEqual(cam.preview_size, (480, 270))
+        with patch("photobooth.find_usb_camera_device", return_value=None):
+            cam = create_camera("auto", (640, 360))
+            self.assertIsInstance(cam, PiCamera)
+        self.assertIsInstance(create_camera("csi"), PiCamera)
+        self.assertIsInstance(create_camera("usb", usb_device="/dev/video4"), USBCamera)
+
+    def test_missing_usb_camera_raises_actionable_error(self):
+        with patch("photobooth.find_usb_camera_device", return_value=None):
+            camera = USBCamera()
+            with self.assertRaisesRegex(RuntimeError, "No USB camera detected"):
+                camera.prepare()
+
+    def test_usb_camera_preview_and_capture_stream_fresh_frames(self):
+        frame1 = self.jpeg_bytes("red", (1920, 1080))
+        frame2 = self.jpeg_bytes("blue", (1920, 1080))
+        send_second = threading.Event()
+        stop_stream = threading.Event()
+
+        class FakeStdout:
+            def __init__(self):
+                self.step = 0
+
+            def read(self, _n):
+                if self.step == 0:
+                    self.step = 1
+                    return frame1
+                if self.step == 1:
+                    send_second.wait(timeout=2.0)
+                    self.step = 2
+                    return frame2
+                stop_stream.wait(timeout=2.0)
+                return b""
+
+        fake_proc = Mock()
+        fake_proc.poll.return_value = None
+        fake_proc.stdout = FakeStdout()
+        fake_proc.stderr = io.BytesIO(b"")
+        fake_proc.terminate.side_effect = stop_stream.set
+
+        with patch("photobooth.subprocess.Popen", return_value=fake_proc) as popen, \
+                tempfile.TemporaryDirectory() as tmp:
+            camera = USBCamera(preview_size=(640, 360), device="/dev/video0", frame_timeout=2.0)
+            preview = camera.preview_image()
+            self.assertEqual(preview.size, (640, 360))
+            out = Path(tmp) / "shot.jpg"
+            send_second.set()
+            camera.capture_file(str(out))
+            self.assertTrue(out.exists())
+            with Image.open(out) as captured:
+                self.assertEqual(captured.size, (1920, 1080))
+            popen.assert_called_once()
+            camera.close()
+            fake_proc.terminate.assert_called_once()
 
 
 @unittest.skipUnless(
