@@ -1143,19 +1143,29 @@ class DisplayLayoutTests(unittest.TestCase):
                     app.count.set(3)
                     app.interval.set(10)
                     widgets = [app.frame]
-                    strip_choices = []
+                    minus_btns, plus_btns, strip_labels = [], [], []
                     for widget in widgets:
                         widgets.extend(widget.winfo_children())
-                        if isinstance(widget, ttk.Combobox) and (
+                        if isinstance(widget, tk.Button) and widget.cget("text") == "−":
+                            minus_btns.append(widget)
+                        elif isinstance(widget, tk.Button) and widget.cget("text") == "+":
+                            plus_btns.append(widget)
+                        elif isinstance(widget, tk.Label) and (
                             str(widget.cget("textvariable")) == str(app.strip_count)
                         ):
-                            strip_choices.append(widget)
-                    self.assertEqual(len(strip_choices), 1)
-                    choice = strip_choices[0]
-                    self.assertEqual(tuple(map(int, choice.cget("values"))), tuple(range(1, 9)))
-                    self.assertEqual(str(choice.cget("state")), "readonly")
+                            strip_labels.append(widget)
+                    self.assertEqual(len(minus_btns), 1)
+                    self.assertEqual(len(plus_btns), 1)
+                    self.assertEqual(len(strip_labels), 1)
+                    minus_btn, plus_btn = minus_btns[0], plus_btns[0]
+                    minus_btn.invoke()
+                    self.assertEqual(app.strip_count.get(), 1)
+                    minus_btn.invoke()
+                    self.assertEqual(app.strip_count.get(), 1)
                     for strips in range(1, 9):
-                        choice.current(strips - 1)
+                        if strips > 1:
+                            plus_btn.invoke()
+                        self.assertEqual(app.strip_count.get(), strips)
                         sheets = (strips + 1) // 2
                         self.assertEqual(
                             app.summary.get(),
@@ -1163,9 +1173,13 @@ class DisplayLayoutTests(unittest.TestCase):
                             f"{strips} {'strip' if strips == 1 else 'strips'}  /  "
                             f"{sheets} {'sheet' if sheets == 1 else 'sheets'}",
                         )
-                        self.assertGreaterEqual(choice.winfo_reqheight(), 40)
+                        self.assertGreaterEqual(plus_btn.winfo_reqheight(), 40)
                         self.assert_layout_fits(root, width, height)
-                    choice.current(3)
+                    plus_btn.invoke()
+                    self.assertEqual(app.strip_count.get(), 8)
+                    for _ in range(4):
+                        minus_btn.invoke()
+                    self.assertEqual(app.strip_count.get(), 4)
                     with patch.object(app, "request_preview"), patch.object(app, "tick"):
                         app.start()
                     app.status.config(text="Get situated! Photo 1 of 4")

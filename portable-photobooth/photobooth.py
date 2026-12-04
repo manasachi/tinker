@@ -668,15 +668,33 @@ class PhotoBooth:
             row = tk.Frame(card, bg=CREAM)
             row.pack(fill="x")
             if variable is self.strip_count:
-                ttk.Style(self.root).configure(
-                    "Copies.TCombobox", padding=(6, 10), arrowsize=24,
+                def step_strips(delta: int) -> None:
+                    variable.set(max(choices[0], min(choices[-1], variable.get() + delta)))
+
+                btn_pady = 6 if self.portrait else 8 if self.compact else 10
+                btn_padx = 6 if (self.compact and not self.portrait) else 14
+                lbl_padx = 2 if (self.compact and not self.portrait) else 8
+                minus_btn = tk.Button(
+                    row, text="−", command=lambda: step_strips(-1),
+                    font=self.font(20, 20, bold=True),
+                    bg=LIME, fg=FOREST, activebackground=LEAF, activeforeground=CREAM,
+                    relief="flat", borderwidth=2, highlightbackground=LEAF,
+                    highlightthickness=2, padx=btn_padx, pady=btn_pady,
                 )
-                self.root.option_add("*TCombobox*Listbox.font", self.font(20, 24))
-                ttk.Combobox(
-                    row, textvariable=variable, values=choices, state="readonly",
-                    height=8, width=6, font=self.font(17, 17, bold=True),
-                    style="Copies.TCombobox",
-                ).pack(fill="x", padx=3)
+                minus_btn.pack(side="left", padx=2)
+                tk.Label(
+                    row, textvariable=variable,
+                    font=self.font(19, 19, bold=True),
+                    bg=CREAM, fg=FOREST, padx=lbl_padx, pady=btn_pady,
+                ).pack(side="left", fill="x", expand=True)
+                plus_btn = tk.Button(
+                    row, text="+", command=lambda: step_strips(1),
+                    font=self.font(20, 20, bold=True),
+                    bg=LIME, fg=FOREST, activebackground=LEAF, activeforeground=CREAM,
+                    relief="flat", borderwidth=2, highlightbackground=LEAF,
+                    highlightthickness=2, padx=btn_padx, pady=btn_pady,
+                )
+                plus_btn.pack(side="right", padx=2)
                 continue
             for value in choices:
                 choice = tk.Radiobutton(
