@@ -600,14 +600,37 @@ movement during the attempt. The original 6.18.50 boot was restored, the
 test installation was removed, and the booth service was active. The saved
 trial report is `/var/lib/k612-camera-test/result.txt` on the Pi.
 
-The failure is not unique to 6.18.50. To isolate the camera module, use a
-second setup that captures a fresh, decodable image with a Camera Module 3
-Wide. Keep its ribbon, host, OS and supply fixed. Shut down and disconnect
-power before each swap. Substitute only the suspect module, then restore
-the control module and verify another fresh image. Failure only with the
-suspect module implicates that module (including its socket). If both
-capture, keep the original module and investigate the original ribbon/host
-path. If the control stops capturing too, the swap is inconclusive.
+The failure is not unique to 6.18.50. On December 1, 2026, the same Camera
+Module 3 Wide was tested on a second freshly flashed SD card (Debian 13 Trixie,
+kernel `6.18.60+rpt-rpi-v8`) and then moved to a **Raspberry Pi 5 Model B**
+(`6.18.60+rpt-rpi-2712`, `rp1-cfe` receiver) across both Pi 5 CSI ports with a
+22-to-15 pin ribbon. On both Pi 5 ports, `imx708_wide` enumerated over I2C,
+captures timed out with `Camera frontend has timed out!`, `rp1-cfe` interrupts
+stayed at 0, and no JPEG was created. This isolated the defect to the Camera
+Module 3 Wide board itself.
+
+### USB camera migration and end-to-end verification (December 4, 2026)
+
+A USB UVC camera (`Innomaker-U20CAM-1080p-S1` on `/dev/video0`, `uvcvideo`
+driver, MJPEG up to 1920 x 1080 at 30 fps) was connected to the Pi 3B+ and
+integrated into `photobooth.py` (`USBCamera` + `find_usb_camera_device`,
+`--camera {auto,usb,csi}` and `--usb-device`).
+
+Verified on the freshly flashed Pi 3B+ (`6.18.60+rpt-rpi-v8`):
+- Auto-detected `/dev/video0`, streamed live `480 x 270` RGB preview frames,
+  captured three full `1920 x 1080` JPEGs, and composed a `1182 x 1748`
+  two-strip `print_layout.png`.
+- Replaced the `ttk.Combobox` strips dropdown with an in-window `−` / `+`
+  stepper for reliable touch operation inside the borderless `labwc` LCD
+  window; all 6 native `PHOTOBOOTH_GUI_TESTS=1` layout tests passed on the Pi
+  across `320 x 480`, `480 x 320`, and `800 x 480`, and all 105 unit tests
+  passed.
+- Configured `piscreen` DRM overlay, `kanshi` `transform 270` portrait
+  rotation, `labwc` ADS7846 touchscreen calibration, `photobooth.service`
+  autostart, and Canon SELPHY CP1500 Direct Connection (`photobooth-selphy-direct`
+  + `SELPHY_CP1500_Direct` at `ipp://192.168.0.1:631/ipp/print`).
+- Added `libjpeg` `draft()` preview decoding, bilinear preview resampling, and
+  a 1-second `"Smile!"` pause after each countdown before capture.
 
 ## Test record
 

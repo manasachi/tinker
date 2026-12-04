@@ -206,18 +206,19 @@ manufacturer's header alignment.
 
 ### Portrait rotation and touchscreen mapping
 
-The current Pi uses the desktop's `kanshi` output manager for a 90-degree
-rotation, leaving the kernel overlay at `rotate=0`. With HDMI connected, its
-LCD profile is:
+The current Pi uses the desktop's `kanshi` output manager for portrait
+rotation, leaving the kernel overlay at `rotate=0`. Use `transform 90` for
+standard portrait or `transform 270` for upside-down portrait (currently used
+on the booth Pi). With HDMI connected, its LCD profile is:
 
 ```text
 profile photobooth-dual {
     output HDMI-A-1 enable position 0,0
-    output SPI-1 enable position 1920,0 transform 90
+    output SPI-1 enable position 1920,0 transform 270
 }
 
 profile photobooth-lcd {
-    output SPI-1 enable position 0,0 transform 90
+    output SPI-1 enable position 0,0 transform 270
 }
 ```
 
@@ -523,14 +524,25 @@ manufacturer's required front/rear paper-path clearance.
 
 ## Raspberry Pi setup
 
-Use Raspberry Pi OS Bookworm or newer with a desktop session. Connect the camera
-with the Pi powered off, then boot and verify it:
+Use Raspberry Pi OS Bookworm or newer with a desktop session. `photobooth.py`
+supports both **USB UVC webcams** (via `ffmpeg` MJPEG streaming, auto-detected
+by default when connected) and **CSI cameras** (via `Picamera2`). Install the
+required packages:
 
 ```sh
-rpicam-still -o camera-test.jpg
 sudo apt update
-sudo apt install python3-picamera2 python3-pil python3-pil.imagetk python3-tk python3-cups
+sudo apt install python3-pil python3-pil.imagetk python3-tk python3-cups python3-gpiozero cups ffmpeg wlr-randr
 ```
+
+*(Install `python3-picamera2` as well if using a CSI camera.)* To select a
+camera backend explicitly, pass `--camera auto` (default: prefers a connected
+USB UVC camera, otherwise Picamera2), `--camera usb` (with optional
+`--usb-device /dev/video0`), or `--camera csi`.
+
+On the options screen, the strip quantity (`1`–`8`) uses an in-window `−` / `+`
+stepper instead of a floating dropdown menu so touch input works reliably
+inside the borderless Wayland (`labwc`) LCD window. After each countdown
+reaches zero, `"Smile!"` is shown for one second before the shutter captures.
 
 Optional strip text requires Pillow 10.1 or newer for its built-in scalable
 font (the current Trixie Pi has 11.1). Older Bookworm Pillow packages must be
