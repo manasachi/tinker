@@ -545,9 +545,9 @@ class LayoutFlowTests(unittest.TestCase):
                         now, callback, args = events.pop(0)
                         callback(*args)
                     self.assertEqual(len(capture_times), count)
-                    self.assertEqual(capture_times[0], 15)
+                    self.assertEqual(capture_times[0], 16)
                     for previous, current in zip(capture_times, capture_times[1:]):
-                        self.assertAlmostEqual(current - previous, interval + 0.05)
+                        self.assertAlmostEqual(current - previous, interval + 1.05)
 
     def test_final_capture_prepares_layout_without_stopping_live_preview(self):
         app = self.make_app()
@@ -712,7 +712,7 @@ class LayoutFlowTests(unittest.TestCase):
             app.check_preview(future, app.session)
         app.preview_label.config.assert_called_once_with(image=image.return_value, text="")
         self.assertTrue(app.preview_ready)
-        app.root.after.assert_called_once_with(150, app.request_preview, app.session)
+        app.root.after.assert_called_once_with(80, app.request_preview, app.session)
 
     def test_unfinished_preview_polls_without_submitting_more_frames(self):
         app = self.make_app()
@@ -743,6 +743,10 @@ class LayoutFlowTests(unittest.TestCase):
         app.root.after.assert_called_once_with(50, app.tick, 0, app.session)
         app.preview_ready = True
         app.tick(0, app.session)
+        app.countdown.config.assert_called_with(text="Smile!")
+        app.worker.submit.assert_not_called()
+        app.root.after.assert_called_with(1000, app.capture_photo, app.session)
+        app.capture_photo(app.session)
         app.worker.submit.assert_called_once()
 
     def test_old_session_and_shutdown_callbacks_do_not_change_ui(self):

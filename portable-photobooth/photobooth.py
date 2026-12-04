@@ -379,21 +379,31 @@ class USBCamera:
                 chunk = stdout.read(65536)
                 if not chunk:
                     break
+                prev_len = len(buffer)
                 buffer.extend(chunk)
+                latest = None
+                search_from = 0
                 while True:
-                    soi = buffer.find(b"\xff\xd8")
+                    soi = buffer.find(b"\xff\xd8", search_from)
                     if soi < 0:
                         buffer.clear()
                         break
-                    eoi = buffer.find(b"\xff\xd9", soi + 2)
+                    eoi_start = max(soi + 2, prev_len - 1) if search_from == 0 else soi + 2
+                    eoi = buffer.find(b"\xff\xd9", eoi_start)
                     if eoi < 0:
                         if soi > 0:
                             del buffer[:soi]
                         break
-                    frame = bytes(buffer[soi:eoi + 2])
-                    del buffer[:eoi + 2]
+                    latest = bytes(buffer[soi:eoi + 2])
+                    search_from = eoi + 2
+                    if search_from >= len(buffer):
+                        buffer.clear()
+                        break
+                if latest is not None:
+                    if search_from > 0 and buffer:
+                        del buffer[:search_from]
                     with self._condition:
-                        self._latest_frame = frame
+                        self._latest_frame = latest
                         self._frame_seq += 1
                         self._condition.notify_all()
         except OSError as error:
@@ -432,9 +442,12 @@ class USBCamera:
         self.prepare()
         frame = self._wait_for_frame(after_seq=0)
         image = Image.open(io.BytesIO(frame))
+        # Decode directly at reduced DCT scale in libjpeg for snappy Pi 3B+ preview.
+        image.draft("RGB", self.preview_size)
         image.load()
-        image = image.convert("RGB")
-        image.thumbnail(self.preview_size)
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        image.thumbnail(self.preview_size, Image.Resampling.BILINEAR)
         return image
 
     def capture_file(self, path: str) -> None:
@@ -901,13 +914,16 @@ class PhotoBooth:
             self.root.after(50, self.check_preview, future, session)
             return
         try:
-            from PIL import ImageTk
+            from PIL import Image, ImageTk
 
             frame = future.result()
-            frame.thumbnail((
-                max(1, self.preview_frame.winfo_width() - 8),
-                max(1, self.preview_frame.winfo_height() - 8),
-            ))
+            frame.thumbnail(
+                (
+                    max(1, self.preview_frame.winfo_width() - 8),
+                    max(1, self.preview_frame.winfo_height() - 8),
+                ),
+                Image.Resampling.BILINEAR,
+            )
             self.image = ImageTk.PhotoImage(frame)
             self.preview_label.config(image=self.image, text="")
         except Exception as error:
@@ -927,7 +943,7 @@ class PhotoBooth:
             self.show_options()
             return
         self.preview_ready = True
-        self.root.after(250 if self.compact else 150, self.request_preview, session)
+        self.root.after(80, self.request_preview, session)
 
     def tick(self, remaining: int, session: Session) -> None:
         if not self.is_active(session) or len(session.photos) >= session.photo_count:
@@ -948,8 +964,13 @@ class PhotoBooth:
             self.root.after(50, self.tick, 0, session)
         else:
             self.countdown.config(text="Smile!")
-            future = self.worker.submit(session.capture_next, self.camera)
-            self.root.after(50, self.check_capture, future, session)
+            self.root.after(1000, self.capture_photo, session)
+
+    def capture_photo(self, session: Session) -> None:
+        if not self.is_active(session) or len(session.photos) >= session.photo_count:
+            return
+        future = self.worker.submit(session.capture_next, self.camera)
+        self.root.after(50, self.check_capture, future, session)
 
     def check_capture(self, future, session: Session) -> None:
         if not self.is_active(session):
